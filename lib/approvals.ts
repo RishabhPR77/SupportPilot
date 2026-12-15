@@ -104,6 +104,9 @@ export function requestApproval(action: Action): Action {
  */
 export async function notifyApprovers(action: Action): Promise<void> {
   if (!isM91Configured()) return;
+  // Make sure answers are being read, even on a server started before M91 was set up.
+  // (instrumentation.ts starts it at boot; this covers the rest. Idempotent.)
+  void import("./m91-poller").then((m) => m.startM91Poller());
   const detail = getTicketDetail(action.ticketId);
   if (!detail) return;
   try {
