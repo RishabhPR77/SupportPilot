@@ -8,7 +8,7 @@
 
 import { ACTORS, logActivity } from "./activity";
 import { ApprovalError, listPendingApprovals, notifyApprovers, resolveApproval, type ApprovalDecision } from "./approvals";
-import { APPROVE_LABEL, isM91Configured, M91Error, readApprovalAlert, REJECT_LABEL } from "./m91";
+import { APPROVE_LABEL, isM91Configured, lastSentAt, M91Error, readApprovalAlert, REJECT_LABEL } from "./m91";
 import type { Action } from "./types";
 
 const DEFAULT_INTERVAL_SECONDS = 5;
@@ -16,9 +16,7 @@ const RESEND_EVERY_MS = 60_000; // re-ring an approval M91 has no alert for at m
 
 const state = globalThis as unknown as {
   __m91Poller?: { timer: NodeJS.Timeout; running: boolean };
-  __m91LastResend?: Map<string, number>;
 };
-const lastResend = (state.__m91LastResend ??= new Map<string, number>());
 
 /** Starts polling once per server process. Does nothing without M91_SEND_LINK. */
 export function startM91Poller(): void {
@@ -61,9 +59,7 @@ async function checkApproval(action: Action): Promise<void> {
   // M91 has no alert for it: it was raised while M91 was unreachable, or before
   // the link was set. Ring now (and not more than once a minute).
   if (!alert) {
-    const last = lastResend.get(action.id) ?? 0;
-    if (Date.now() - last < RESEND_EVERY_MS) return;
-    lastResend.set(action.id, Date.now());
+    if (Date.now() - lastSentAt(action.id) < RESEND_EVERY_MS) return; // just sent, or tried recently
     await notifyApprovers(action);
     return;
   }

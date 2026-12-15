@@ -57,6 +57,13 @@ export function isM91Configured(): boolean {
   return sendLink() !== null;
 }
 
+/** When each approval was last sent, so the poller never re-sends one that is still on its way. */
+const sentAt = ((globalThis as unknown as { __m91SentAt?: Map<string, number> }).__m91SentAt ??= new Map());
+
+export function lastSentAt(actionId: string): number {
+  return sentAt.get(actionId) ?? 0;
+}
+
 /** One alert per approval. It names this exact action, so it is never reused. */
 export const approvalCustomId = (actionId: string) => `approval-${actionId}`;
 
@@ -167,6 +174,7 @@ const post = (path: string, payload: unknown) =>
 
 /** Rings every phone in the channel. A repeat for the same approval rings nobody. */
 export async function sendApprovalAlert(ctx: ApprovalAlertContext): Promise<SendResult> {
+  sentAt.set(ctx.action.id, Date.now());
   const { status, body } = await post("", approvalPayload(ctx));
   if (!body.success || !body.data) throw failure(status, body);
   const d = body.data as {
