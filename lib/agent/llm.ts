@@ -76,9 +76,13 @@ async function callOpenAiCompatible(model: string, req: LlmRequest): Promise<str
       signal: AbortSignal.timeout(90_000),
     });
 
-  let res = await send(Boolean(req.jsonSchema));
+  let jsonMode = Boolean(req.jsonSchema);
+  let res = await sendWithRateLimitRetry(() => send(jsonMode));
   // Some compatible servers don't support response_format; retry without it.
-  if (res.status === 400 && req.jsonSchema) res = await send(false);
+  if (res.status === 400 && jsonMode) {
+    jsonMode = false;
+    res = await sendWithRateLimitRetry(() => send(jsonMode));
+  }
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new Error(`OpenAI-compatible API error ${res.status}: ${body.slice(0, 300)}`);
@@ -88,4 +92,38 @@ async function callOpenAiCompatible(model: string, req: LlmRequest): Promise<str
   const text = data.choices?.[0]?.message?.content ?? "";
   if (!text.trim()) throw new Error("The model returned an empty answer.");
   return text;
+}
+
+// ---------------- Rate limits ----------------
+
+const MAX_RATE_LIMIT_RETRIES = 6;
+const MAX_WAIT_MS = 30_000;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Free tiers (e.g. Groq's tokens-per-minute limit) often answer 429 when several
+ * tickets run at once. Wait as long as the server asks, then try again, instead of
+ * falling back to the demo rules straight away.
+ */
+async function sendWithRateLimitRetry(send: () => Promise<Response>): Promise<Response> {
+  for (let attempt = 1; ; attempt++) {
+    const res = await send();
+    if (res.status !== 429 || attempt > MAX_RATE_LIMIT_RETRIES) return res;
+
+    const body = await res.text().catch(() => "");
+    await sleep(Math.min(rateLimitDelayMs(res, body, attempt), MAX_WAIT_MS));
+  }
+}
+
+/** Uses the server's hint (Retry-After header or "try again in 1.7s") plus jitter, so parallel calls spread out. */
+function rateLimitDelayMs(res: Response, body: string, attempt: number): number {
+  const header = Number(res.headers.get("retry-after"));
+  const hinted = body.match(/try again in ([\d.]+)\s*(ms|s)\b/i);
+  const suggested =
+    Number.isFinite(header) && header > 0
+      ? header * 1000
+      : hinted
+        ? Number(hinted[1]) * (hinted[2].toLowerCase() === "ms" ? 1 : 1000)
+        : 2000 * attempt;
+  return suggested + Math.random() * 1500 * attempt;
 }
