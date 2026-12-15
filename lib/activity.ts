@@ -7,6 +7,7 @@ export const ACTORS = {
   policy: "Policy",
   store: "Store",
   customer: "Customer",
+  m91: "M91",
 } as const;
 
 export function logActivity(entry: {

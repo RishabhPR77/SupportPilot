@@ -6,14 +6,17 @@
 // The AI never decides whether something is risky. It only proposes actions;
 // this policy is plain code and is applied to every proposal.
 //
-// Today approvals only show up on the dashboard's Approvals page. To notify managers
-// elsewhere (Slack, email, WhatsApp), hook into requestApproval() below.
+// Approvals show up on the dashboard's Approvals page and, when M91_SEND_LINK is set,
+// ring the managers' phones through M91 (lib/m91.ts). A tap on the phone comes back
+// through the poller (lib/m91-poller.ts) into resolveApproval(), like a dashboard click.
 
 import { ACTORS, logActivity } from "./activity";
 import { getDb, now, toAction } from "./db";
 import { executeAction } from "./execute";
 import { describeAction, formatINR, ACTION_LABELS } from "./format";
 import { continueTicket } from "./agent";
+import { closeApprovalAlert, isM91Configured, sendApprovalAlert } from "./m91";
+import { getTicketDetail } from "./queries";
 import type { Action, ActionParams, ActionType } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -87,9 +90,44 @@ export function requestApproval(action: Action): Action {
     detail: `${describeAction(action)}. ${reason}.`,
   });
 
-  // Extension point: send a notification to Slack / email / WhatsApp here.
+  // Extension point: notify the humans who can decide. M91 rings their phones.
+  const parked: Action = { ...action, status: "pending_approval", needsApproval: true, approvalReason: reason };
+  void notifyApprovers(parked);
 
-  return { ...action, status: "pending_approval", needsApproval: true, approvalReason: reason };
+  return parked;
+}
+
+/**
+ * Rings the managers' phones through M91. Never throws and never blocks the agent:
+ * if M91 is down the approval still waits on the dashboard, and the poller
+ * sends the alert again later (lib/m91-poller.ts).
+ */
+export async function notifyApprovers(action: Action): Promise<void> {
+  if (!isM91Configured()) return;
+  const detail = getTicketDetail(action.ticketId);
+  if (!detail) return;
+  try {
+    const sent = await sendApprovalAlert({ action, ticket: detail.ticket, customer: detail.customer, order: detail.order });
+    if (sent.deduplicated) return; // already ringing for this approval
+    logActivity({
+      ticketId: action.ticketId,
+      actionId: action.id,
+      event: sent.delivered > 0 ? `Phones rung: ${sent.delivered}` : "No phone could be rung",
+      actor: ACTORS.m91,
+      detail:
+        sent.delivered > 0
+          ? `Approve or Reject sent to the managers' phones${sent.unreachable ? `. Not reached: ${sent.unreachable}` : ""}.`
+          : `Nobody in the M91 channel can receive alerts yet${sent.unreachable ? ` (${sent.unreachable})` : ""}. Decide on the Approvals page.`,
+    });
+  } catch (err) {
+    logActivity({
+      ticketId: action.ticketId,
+      actionId: action.id,
+      event: "Couldn't ring phones",
+      actor: ACTORS.m91,
+      detail: `${err instanceof Error ? err.message : String(err)}. Will retry; decide on the Approvals page meanwhile.`,
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -145,10 +183,28 @@ export async function resolveApproval(
     );
   }
 
+  // Decided (on the dashboard or a phone): stop every phone still ringing for it.
+  void stopRinging(action);
+
   if (decision === "approve") action = executeAction(action);
 
   await continueTicket(action.ticketId);
   return getActionOrThrow(actionId);
+}
+
+async function stopRinging(action: Action): Promise<void> {
+  if (!isM91Configured()) return;
+  try {
+    await closeApprovalAlert(action.id);
+  } catch (err) {
+    logActivity({
+      ticketId: action.ticketId,
+      actionId: action.id,
+      event: "Couldn't close the phone alert",
+      actor: ACTORS.m91,
+      detail: `${err instanceof Error ? err.message : String(err)}. Close it in the M91 app.`,
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------

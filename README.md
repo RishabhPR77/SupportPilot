@@ -74,7 +74,31 @@ All of this lives in one file, [`lib/approvals.ts`](lib/approvals.ts):
 - `requestApproval(action)`: parks a risky action and puts the ticket in "Waiting for approval".
 - `resolveApproval(actionId, decision, decidedBy, note?)`: records the decision, runs the action if approved, then hands the ticket back to the agent.
 
-To send approvals somewhere else later (Slack, email, WhatsApp), hook into `requestApproval()`.
+Managers can decide on the dashboard's **Approvals** page or, with M91 set up, straight from their phone (see below).
+
+### Get a call when the agent needs you (M91)
+
+SupportPilot can ring the store managers' phones whenever an action waits for approval, even on silent, and take the answer right from the phone.
+
+1. Install M91 on each manager's phone: [App Store](https://apps.apple.com/app/id6759090472) · [Google Play](https://play.google.com/store/apps/details?id=com.msg91.m91).
+2. Create a channel (for example "SupportPilot") and invite everyone who may approve. Each person must accept the invite, or their phone stays silent.
+3. Tap ✈ on the channel, copy the send link and put it in `.env.local` as `M91_SEND_LINK=...`. It is a password: never commit it.
+4. Restart the app.
+
+You'll be asked when…
+
+| The agent wants to                     | Urgency                              | Buttons                |
+| -------------------------------------- | ------------------------------------ | ---------------------- |
+| Refund ₹2,000 or more                  | Urgent: a phone call after 3 minutes | Approve · Reject       |
+| Change a delivery address              | Urgent: a phone call after 3 minutes | Approve · Reject       |
+| Refund ₹500 to ₹1,999, discount over ₹200, replacement, cancellation | Normal: rings, no call | Approve · Reject |
+
+- **Approve** runs the action and the agent finishes the ticket. **Reject** asks for a short note; the agent uses it to write the customer an alternative.
+- The first person to answer decides; everyone else's phone stops. Deciding on the dashboard also stops the phones.
+- Until somebody answers, nothing runs. The approval just waits, on the phone and on the dashboard.
+- Every ring, answer and failure appears in the Activity log under **M91**.
+
+How it is built: [`lib/m91.ts`](lib/m91.ts) sends and closes alerts; `requestApproval()` rings the phones; `resolveApproval()` closes the alert; [`lib/m91-poller.ts`](lib/m91-poller.ts) (started from [`instrumentation.ts`](instrumentation.ts)) checks waiting approvals every few seconds and applies a phone answer through `resolveApproval()`, exactly like a dashboard click. Approvals live in SQLite and alerts live on M91, so a restart loses nothing; an approval raised while M91 was unreachable is rung later. Without `M91_SEND_LINK` none of this runs.
 
 ### Safety by design
 
@@ -133,6 +157,8 @@ Copy `.env.example` to `.env.local` and fill in what you need. Never commit real
 | `OPENAI_MODEL`      | `gpt-4o-mini`                   | Model name for the OpenAI-compatible API.                                   |
 | `STORE_NAME`        | `Kapas & Co.`                   | Store name used in replies.                                                 |
 | `DATABASE_PATH`     | `data/supportpilot.db`          | SQLite file location.                                                       |
+| `M91_SEND_LINK`     |                                 | M91 channel send link: rings managers' phones for approvals. A secret.      |
+| `M91_POLL_SECONDS`  | `5`                             | How often to check phones for answers.                                      |
 
 The active engine is shown at the bottom of the sidebar.
 
