@@ -83,8 +83,13 @@ CREATE INDEX IF NOT EXISTS idx_activity_created ON activity(created_at);
 `;
 
 export function databasePath(): string {
+  if (process.env.DATABASE_PATH) {
+    return path.resolve(/*turbopackIgnore: true*/ process.cwd(), process.env.DATABASE_PATH);
+  }
+  // Hosts like Embarko provide DATA_DIR: a folder that survives redeploys.
+  if (process.env.DATA_DIR) return path.join(process.env.DATA_DIR, "supportpilot.db");
   // turbopackIgnore: the database is runtime data, not something to bundle or trace.
-  return path.resolve(/*turbopackIgnore: true*/ process.cwd(), process.env.DATABASE_PATH || "data/supportpilot.db");
+  return path.resolve(/*turbopackIgnore: true*/ process.cwd(), "data/supportpilot.db");
 }
 
 /** Opens the database, creates tables, and seeds demo data on first run. */
